@@ -2,10 +2,8 @@ package ui.audio;
 
 import com.googlecode.lanterna.gui2.TextBox;
 import com.googlecode.lanterna.gui2.WindowBasedTextGUI;
-import console.game.Player;
 import ui.controller.UIGameController;
 import ui.game.UIEndings;
-import ui.game.UIRoomFactory;
 
 import javax.sound.sampled.*;
 import java.io.BufferedInputStream;
@@ -17,177 +15,176 @@ public class TypingEffect {
 
     public static final AtomicBoolean isSkipped = new AtomicBoolean(false);
     public static final AtomicBoolean isWaiting = new AtomicBoolean(true);
-
+    private static volatile int pendingSignals = 0;
     public static final Object waitLock = new Object();
 
+    private static Clip typingClip;
+    private static String loadedSoundPath = null;
+
+    private static void initTypingClip(String soundPath) {
+        if (soundPath == null) return;
+        if (soundPath.equals(loadedSoundPath) && typingClip != null) return;
+        try {
+            if (typingClip != null) typingClip.close();
+            InputStream audioSrc = TypingEffect.class.getResourceAsStream(soundPath);
+            if (audioSrc == null) return;
+            AudioInputStream audioStream = AudioSystem.getAudioInputStream(new BufferedInputStream(audioSrc));
+            typingClip = AudioSystem.getClip();
+            typingClip.open(audioStream);
+            loadedSoundPath = soundPath;
+        } catch (Exception e) {
+            System.err.println("Could not load typing sound: " + e.getMessage());
+        }
+    }
+
+    private static void playTypingSound() {
+        if (typingClip == null) return;
+        if (typingClip.isRunning()) {
+            typingClip.stop();
+        }
+        typingClip.setFramePosition(0);
+        typingClip.start();
+    }
+
     public static void typeWithSound(TextBox textBox, String text, WindowBasedTextGUI gui, String soundPath) {
-
+        if (soundPath == null || soundPath.isEmpty()) soundPath = "/sounds/Terminal.wav";
+        final String finalSoundPath = soundPath;
         UIGameController.setShowSkipHint(true);
-
         isSkipped.set(false);
 
-        int delayMillis = 55;
+        initTypingClip(finalSoundPath);
 
-        if (soundPath == null || soundPath.isEmpty()) {
-            soundPath = "/sounds/Terminal.wav";
-        }
+        Thread t = new Thread(() -> {
+            gui.getGUIThread().invokeLater(() -> UIGameController.getCurrent().disableActionPanel());
 
-        String finalSoundPath = soundPath;
-
-        new Thread(() -> {
-            UIGameController.getCurrent().disableActionPanel();
-
-            StringBuilder currentText = new StringBuilder();
+            StringBuilder current = new StringBuilder();
             for (int i = 0; i < text.length(); i++) {
                 if (isSkipped.get()) {
-                    gui.getGUIThread().invokeLater(() -> textBox.setText(text));
+                    gui.getGUIThread().invokeLater(() -> {
+                        textBox.setText(text);
+                        try { gui.updateScreen(); } catch (IOException e) { e.printStackTrace(); }
+                    });
                     break;
                 }
                 char c = text.charAt(i);
-                currentText.append(c);
-                try {
-                    gui.getGUIThread().invokeAndWait(() -> textBox.setText(currentText.toString()));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+                current.append(c);
+                final String snap = current.toString();
+
+                gui.getGUIThread().invokeLater(() -> textBox.setText(snap));
+
                 if (i % 2 == 0 && (Character.isLetterOrDigit(c) || Character.isWhitespace(c))) {
-                    playSound(finalSoundPath);
+                    playTypingSound();
                 }
-
                 try {
-                    Thread.sleep(delayMillis);
+                    Thread.sleep(55);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    break;
                 }
             }
 
-            try {
-                gui.getGUIThread().invokeAndWait(() -> {
-                    UIGameController.getCurrent().enableActionPanel();
-                    UIGameController.setShowSkipHint(false);
-                });
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-
-        }).start();
+            gui.getGUIThread().invokeLater(() -> {
+                UIGameController.getCurrent().enableActionPanel();
+                UIGameController.setShowSkipHint(false);
+            });
+        });
+        t.setDaemon(true);
+        t.start();
     }
 
     public static void typeWithBanner(TextBox textBox, String text, WindowBasedTextGUI gui, String soundPath, boolean sound, boolean first, Runnable onComplete) {
-
         isSkipped.set(false);
         isWaiting.set(true);
 
+        if (soundPath == null || soundPath.isEmpty()) soundPath = "/sounds/Terminal.wav";
+        final String finalSoundPath = soundPath;
+
         int delayMillis;
+        if (sound) delayMillis = 55;
+        else if (soundPath.equalsIgnoreCase("TeacherEnding.wav")) delayMillis = 65;
+        else if (soundPath.equalsIgnoreCase("BadEnding.wav")) delayMillis = 60;
+        else delayMillis = 55;
+        final int delay = delayMillis;
 
-        if (soundPath == null || soundPath.isEmpty()) {
-            soundPath = "/sounds/Terminal.wav";
-        }
+        if (sound) initTypingClip(finalSoundPath);
 
-        if (sound) {
-            delayMillis = 55;
-        } else if (soundPath.equalsIgnoreCase("TeacherEnding.wav")) {
-            delayMillis = 65;
-        } else if (soundPath.equalsIgnoreCase("BadEnding.wav")) {
-            delayMillis = 60;
-        } else {
-            delayMillis = 55;
-        }
-
-        String finalSoundPath = soundPath;
-
-        new Thread(() -> {
+        Thread t = new Thread(() -> {
             try {
+                gui.getGUIThread().invokeLater(() -> UIGameController.getCurrent().disableActionPanel());
+
                 if (first && onComplete != null) {
                     UIGameController.setShowEnterHint(true);
-                    try {
-                        gui.getGUIThread().invokeAndWait(() -> {
-                            UIGameController.getCurrent().disableActionPanel();
-                            onComplete.run();
-                            UIEndings.waitingForEnter(() -> {
-                                try {
-                                    gui.updateScreen();
-                                } catch (IOException e) {
-                                    throw new RuntimeException(e);
-                                }
-                            });
+                    gui.getGUIThread().invokeLater(() -> {
+                        onComplete.run();
+                        UIEndings.waitingForEnter(() -> {
+                            try { gui.updateScreen(); } catch (IOException e) { e.printStackTrace(); }
                         });
-                    } catch (InterruptedException e) {
-                        throw new RuntimeException(e);
-                    }
+                    });
 
-                    synchronized (TypingEffect.waitLock) {
-                        while (isWaiting.get()) {
-                            try {
-                                TypingEffect.waitLock.wait();
-                            } catch (InterruptedException e) {
-                                Thread.currentThread().interrupt();
-                                break;
+                    synchronized (waitLock) {
+                        if (pendingSignals > 0) {
+                            pendingSignals--;
+                        } else {
+                            isWaiting.set(true);
+                            while (isWaiting.get()) {
+                                waitLock.wait();
                             }
                         }
+                        pendingSignals = Math.max(0, pendingSignals - 1);
                     }
-
                     isWaiting.set(true);
                     isSkipped.set(false);
-
-                } else {
-                    gui.getGUIThread().invokeAndWait(() -> {
-                        UIGameController.getCurrent().disableActionPanel();
-                    });
                 }
 
                 UIGameController.setShowSkipHint(true);
-                StringBuilder currentText = new StringBuilder();
+                StringBuilder current = new StringBuilder();
+
                 for (int i = 0; i < text.length(); i++) {
                     if (isSkipped.get()) {
                         isWaiting.set(true);
-
-                        gui.getGUIThread().invokeLater(() -> textBox.setText(text));
-
+                        gui.getGUIThread().invokeLater(() -> {
+                            textBox.setText(text);
+                            try { gui.updateScreen(); } catch (IOException e) { e.printStackTrace(); }
+                        });
                         UIGameController.setShowEnterHint(true);
 
-                        synchronized (TypingEffect.waitLock) {
-                            while (isWaiting.get()) {
-                                try {
-                                    TypingEffect.waitLock.wait();
-                                } catch (InterruptedException e) {
-                                    Thread.currentThread().interrupt();
-                                    break;
+                        synchronized (waitLock) {
+                            if (pendingSignals > 0) {
+                                pendingSignals--;
+                            } else {
+                                isWaiting.set(true);
+                                while (isWaiting.get()) {
+                                    waitLock.wait();
                                 }
                             }
+                            pendingSignals = Math.max(0, pendingSignals - 1);
                         }
-
                         break;
-                    } else {
-                        char c = text.charAt(i);
-                        currentText.append(c);
-
-                        gui.getGUIThread().invokeAndWait(() -> {
-                            textBox.setText(currentText.toString());
-                            try {
-                                gui.updateScreen();
-                            } catch (IOException e) {
-                                e.printStackTrace();
-                            }
-                        });
-
-                        if (sound && i % 2 == 0 &&
-                                (Character.isLetterOrDigit(c) || Character.isWhitespace(c))) {
-                            playSound(finalSoundPath);
-                        }
-
-                        synchronized (TypingEffect.waitLock) {
-                            TypingEffect.waitLock.wait(delayMillis);
-                        }
                     }
+
+                    char c = text.charAt(i);
+                    current.append(c);
+                    final String snap = current.toString();
+
+                    gui.getGUIThread().invokeLater(() -> {
+                        textBox.setText(snap);
+                        try { gui.updateScreen(); } catch (IOException e) { e.printStackTrace(); }
+                    });
+
+                    if (sound && i % 2 == 0 && (Character.isLetterOrDigit(c) || Character.isWhitespace(c))) {
+                        playTypingSound();
+                    }
+
+                    Thread.sleep(delay);
                 }
+
                 UIGameController.setShowEnterHint(true);
                 UIGameController.setShowSkipHint(false);
 
-
                 if (!first && onComplete != null) {
-                    gui.getGUIThread().invokeAndWait(onComplete::run);
+                    gui.getGUIThread().invokeLater(onComplete::run);
                 }
+
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -198,42 +195,14 @@ public class TypingEffect {
                     });
                 }
             }
-        }).start();
-    }
-
-    private static void playSound(String resourcePath) {
-        new Thread(() -> {
-            try {
-                InputStream audioSrc = TypingEffect.class.getResourceAsStream(resourcePath);
-                if (audioSrc == null) {
-                    System.err.println("Sound not found: " + resourcePath);
-                    return;
-                }
-                BufferedInputStream bufferedIn = new BufferedInputStream(audioSrc);
-                AudioInputStream audioStream = AudioSystem.getAudioInputStream(bufferedIn);
-                Clip clip = AudioSystem.getClip();
-                clip.open(audioStream);
-                clip.start();
-                clip.addLineListener(event -> {
-                    if (event.getType() == LineEvent.Type.STOP) {
-                        clip.close();
-                        try {
-                            audioStream.close();
-                        } catch (IOException e) {
-                            e.printStackTrace();
-                        }
-                    }
-                });
-            } catch (Exception e) {
-                System.err.println("Error playing sound: " + e.getMessage());
-            }
-        }).start();
+        });
+        t.setDaemon(true);
+        t.start();
     }
 
     public static void skipTyping() {
         UIGameController.setShowSkipHint(false);
         isSkipped.set(true);
-        isWaiting.set(true);
         SoundPlayer.stopSound();
         synchronized (waitLock) {
             waitLock.notifyAll();
@@ -245,8 +214,8 @@ public class TypingEffect {
         isWaiting.set(false);
         SoundPlayer.stopSound();
         synchronized (waitLock) {
+            pendingSignals++;
             waitLock.notifyAll();
         }
     }
-
 }

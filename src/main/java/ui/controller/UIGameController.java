@@ -28,7 +28,7 @@ import java.awt.*;
 import java.io.IOException;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.googlecode.lanterna.input.KeyStroke;
@@ -53,12 +53,12 @@ public class UIGameController {
     private static Label enterHint;
     private static Label skipHint;
 
-    private static volatile boolean enterHintCanceled = false;
-    private static volatile boolean skipHintCanceled = false;
+    private static ScheduledFuture<?> enterHintFuture = null;
+    private static ScheduledFuture<?> skipHintFuture = null;
 
     private ButtonStyling buttonStyling;
 
-    private static final Map<Label, Boolean> canceledHints = new ConcurrentHashMap<>();
+    public static ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
     @Getter
     @Setter
@@ -206,58 +206,37 @@ public class UIGameController {
         updateUI();
     }
 
-    private static void setHintVisibilityWithDelay(Label hintLabel, String textToShow, boolean show) {
+    private static void setHintVisibilityWithDelay(Label hintLabel, String textToShow, boolean show, ScheduledFuture<?>[] futureHolder) {
         if (hintLabel == null) return;
 
-        canceledHints.put(hintLabel, !show);
-
-
-        int delay;
-
-        if (UIEndings.enteredEndings) {
-            delay = 1000;
-        } else {
-            delay = 3000;
+        if (futureHolder[0] != null) {
+            futureHolder[0].cancel(false);
+            futureHolder[0] = null;
         }
 
         if (show) {
-            new Thread(() -> {
-                try {
-                    Thread.sleep(delay);
-                    if (!canceledHints.getOrDefault(hintLabel, false)) {
-                        guiInstance.getGUIThread().invokeLater(() -> {
-                            hintLabel.setText(textToShow);
-                            try {
-                                guiInstance.updateScreen();
-                            } catch (IOException e) {
-                                e.printStackTrace();
-                            }
-                        });
-                    }
-                } catch (InterruptedException e) {
-                    e.printStackTrace();
-                }
-            }).start();
+            int delay = UIEndings.enteredEndings ? 1000 : 3000;
+            futureHolder[0] = scheduler.schedule(() ->
+                            guiInstance.getGUIThread().invokeLater(() -> {
+                                hintLabel.setText(textToShow);
+                                try { guiInstance.updateScreen(); } catch (IOException e) { e.printStackTrace(); }
+                            }),
+                    delay, TimeUnit.MILLISECONDS
+            );
         } else {
-            hintLabel.setText(" ");
-            try {
-                guiInstance.updateScreen();
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
+            guiInstance.getGUIThread().invokeLater(() -> {
+                hintLabel.setText(" ");
+                try { guiInstance.updateScreen(); } catch (IOException e) { e.printStackTrace(); }
+            });
         }
     }
-
     public static void setShowEnterHint(boolean show) {
-        enterHintCanceled = !show;
-        setHintVisibilityWithDelay(enterHint, "Press ENTER to continue", show && !enterHintCanceled);
+        setHintVisibilityWithDelay(enterHint, "Press ENTER to continue", show, new ScheduledFuture<?>[]{ enterHintFuture });
     }
 
     public static void setShowSkipHint(boolean show) {
-        skipHintCanceled = !show;
-        setHintVisibilityWithDelay(skipHint, "Press SPACE to skip", show && !skipHintCanceled);
+        setHintVisibilityWithDelay(skipHint, "Press SPACE to skip", show, new ScheduledFuture<?>[]{ skipHintFuture });
     }
-
     public void disableActionPanel() {
         actionPanel.setVisible(false);
         window.invalidate();
@@ -269,7 +248,7 @@ public class UIGameController {
     }
 
     private void updateUI() {
-        outputArea.setText("");
+        guiInstance.getGUIThread().invokeLater(() -> outputArea.setText(""));
         currentRoom = player.getCurrentUIRoom();
         window.setTitle(currentRoom.getName());
         String enterText = currentRoom.enter(player);
@@ -307,7 +286,7 @@ public class UIGameController {
                     player.setFlag("visited_" + roomName);
                     SoundPlayer.stopSound();
                     String result = currentRoom.handleRoomChange(player, roomName);
-                    outputArea.setText(outputArea.getText() + result);
+                    guiInstance.getGUIThread().invokeLater(() -> outputArea.setText(outputArea.getText() + result));
                     currentRoom = player.getCurrentUIRoom();
                     window.setTitle(currentRoom.getName());
                     String enterText = currentRoom.enter(player);
@@ -330,15 +309,17 @@ public class UIGameController {
                     SoundPlayer.playSound("/sounds/Sizzling.wav", 1000, 0, outputArea, guiInstance, false);
                     String msg = "You try to corrode the door.\nYou can hear the sizzling sound of the\nsulfuric acid oxidizing with the door.\n" +
                                  "\nNevertheless, you still don't manage to open it.\nSad and defeated, you return to the chemistry room\nto try and cry.";
-                    outputArea.setText(outputArea.getText() + "\n\n" + msg);
+                    guiInstance.getGUIThread().invokeLater(() -> outputArea.setText(outputArea.getText() + "\n\n" + msg));
                     TypingEffect.typeWithSound(outputArea, msg, guiInstance, null);
                     isChoosingRoom = false;
                     outputArea.invalidate();
-                    try {
-                        getGuiInstance().updateScreen();
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
+                    guiInstance.getGUIThread().invokeLater(() -> {
+                        try {
+                            getGuiInstance().updateScreen();
+                        } catch (IOException e) {
+                            throw new IllegalThreadStateException();
+                        }
+                    });
                     refreshActionButtons();
                 });
                 electricityButton.setRenderer(buttonStyling);
@@ -347,7 +328,7 @@ public class UIGameController {
 
             Button returnButton = new Button("Return", () -> {
                 isChoosingRoom = false;
-                outputArea.setText(outputArea.getText() + "\n\nCanceled room selection.");
+                guiInstance.getGUIThread().invokeLater(() -> outputArea.setText(outputArea.getText() + "\n\nCanceled room selection."));
                 refreshActionButtons();
             });
             returnButton.setRenderer(buttonStyling);
@@ -396,9 +377,12 @@ public class UIGameController {
                     "   ██║   ██║  ██║███████╗    ███████╗██║ ╚████║██████╔╝\n" +
                     "   ╚═╝   ╚═╝  ╚═╝╚══════╝    ╚══════╝╚═╝  ╚═══╝╚═════╝ \n";
 
-            outputArea.setText(ending);
+            guiInstance.getGUIThread().invokeLater(() -> outputArea.setText(ending));
 
-            actionPanel.addComponent(new Button("Exit", () -> System.exit(0)));
+            actionPanel.addComponent(new Button("Exit", () -> {
+                scheduler.shutdown();
+                System.exit(0);
+            }));
         } else {
 
             SoundPlayer.playSound("/sounds/TryAgain.wav", 0, 0, outputArea, UIGameController.getGuiInstance(), false);

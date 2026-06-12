@@ -3,6 +3,8 @@ package console.game;
 import console.controller.GameController;
 import java.util.Scanner;
 
+import static ui.controller.UIGameController.scheduler;
+
 public class Endings {
 
     private final GameController controller;
@@ -118,6 +120,7 @@ public class Endings {
                         "              ) (\n" +
                         "            _.' '._\n" +
                         "           `\"\"\"\"\"\"\"`");
+                scheduler.shutdown();
                 System.exit(0);
     }
 
@@ -226,6 +229,7 @@ public class Endings {
                         "\n" +
                         "[ MindScale // Phase IV Complete ]");
 
+                scheduler.shutdown();
                 System.exit(0);
                 break;
             case "yes":
